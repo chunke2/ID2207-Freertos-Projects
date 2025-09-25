@@ -5,19 +5,25 @@
 #include "semphr.h"
 #include "bsp.h"
 
-TaskHandle_t    Atsk; /* Handle for the LED task. */
-TaskHandle_t    Btsk; /* Handle for the Blink task. */
-int shared_data = 0;
-int increment = 1;
-SemaphoreHandle_t AMutex = NULL;
-SemaphoreHandle_t BMutex = NULL;
+TaskHandle_t    Atsk; /* Handle for Task A. */
+TaskHandle_t    Btsk; /* Handle for Task B. */
+
+// Simple shared memory - just one integer
+int sharedAddress = 0;                   // The shared memory location
+SemaphoreHandle_t xMutex = NULL;         // Mutex to protect shared memory
 
 /**
- * @brief Blink task.
+ * @brief Task A: Sends integers to Task B and prints the result.
  * 
  * @param args Task period (uint32_t).
  */
 void A(void *args);
+
+/**
+ * @brief Task B: Receives integers from Task A, multiplies by -1, and sends back.
+ * 
+ * @param args Task period (uint32_t).
+ */
 void B(void *args);
 
 /*************************************************************/
@@ -31,15 +37,12 @@ int main()
 {
     BSP_Init();             /* Initialize all components on the lab-kit. */
 
-    /* Create the semaphore. */
-    AMutex = xSemaphoreCreateMutex();
-    BMutex = xSemaphoreCreateMutex();
-
-    xSemaphoreTake(AMutex, portMAX_DELAY); /* Take the semaphore so that B goes first. */
+    /* Create the mutex. */
+    xMutex = xSemaphoreCreateMutex();
 
     /* Create the tasks. */
-    xTaskCreate(A, "A task", 512, (void*) 1000, 2, &Atsk);
-    xTaskCreate(B, "B task", 512, (void*) 1000, 2, &Btsk);
+    xTaskCreate(A, "A task", 512, (void*) pdMS_TO_TICKS(1000), 2, &Atsk);
+    xTaskCreate(B, "B task", 512, (void*) pdMS_TO_TICKS(1000), 2, &Btsk);
 
     
     vTaskStartScheduler();  /* Start the scheduler. */
@@ -51,35 +54,32 @@ int main()
 /*-----------------------------------------------------------*/
 
 void A(void *args) {
-    TickType_t xLastWakeTime = 0;
-    const TickType_t xPeriod = (int)args;   /* Get period (in ticks) from argument. */
+    const TickType_t xPeriod = (TickType_t)args;
+    int counter = 1;
     
-
     for (;;) {
-
-        if(xSemaphoreTake(BMutex, portMAX_DELAY) == pdTRUE) {
-            shared_data = shared_data + increment;
-            printf("sending: %d\n", shared_data);
-            vTaskDelayUntil(&xLastWakeTime, xPeriod);   /* Wait for the next release. */
-            increment++;
-            xSemaphoreGive(AMutex);
-        }
+        // Write to shared memory and print
+        xSemaphoreTake(xMutex, portMAX_DELAY);
+        sharedAddress = counter;
+        printf("Sending   : %d\n", counter);
+        counter++;
+        xSemaphoreGive(xMutex);
+        
+        vTaskDelay(xPeriod);
     }
-    
 }
+
 void B(void *args) {
-    TickType_t xLastWakeTime = 0;
-    const TickType_t xPeriod = (int)args;   /* Get period (in ticks) from argument. */
+    const TickType_t xPeriod = (TickType_t)args;
 
     for (;;) {
-        if(xSemaphoreTake(AMutex, portMAX_DELAY) == pdTRUE) {
-            shared_data = shared_data - increment;
-            printf("receiving: %d\n", shared_data);
-            vTaskDelayUntil(&xLastWakeTime, xPeriod);   /* Wait for the next release. */
-            increment++;
-            xSemaphoreGive(BMutex);
-        }
+        // Read from shared memory, multiply by -1, write back and print
+        xSemaphoreTake(xMutex, portMAX_DELAY);
+        sharedAddress = sharedAddress * (-1);
+        printf("Receiving : %d\n", sharedAddress);
+        xSemaphoreGive(xMutex);
+        
+        vTaskDelay(xPeriod);
     }
-    
 }
 /*-----------------------------------------------------------*/
