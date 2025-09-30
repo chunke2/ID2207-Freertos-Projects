@@ -26,11 +26,25 @@
 #define CRUISE_CONTROL_PIN SW_6
 #define BRAKE_PEDAL_PIN SW_5
 
+#define Switch10 SW_10
+#define Switch11 SW_11
+#define Switch12 SW_12
+#define Switch13 SW_13
+#define Switch14 SW_14
+#define Switch15 SW_15
+#define Switch16 SW_16
+#define Switch17 SW_17
+
+
+
 /* Definition of handles for tasks */
 TaskHandle_t    xButton_handle; /* Handle for the Button task */
 TaskHandle_t    xControl_handle; /* Handle for the Control task */
 TaskHandle_t    xVehicle_handle; /* Handle for the Vehicle task */
 TaskHandle_t    xDisplay_handle; /* Handle for the Display task */
+TaskHandle_t    xwatchDog_handle; /* Handle for the Watchdog task */
+TaskHandle_t    xhelper_handle; /* Handle for the Helper task */
+TaskHandle_t    xloadConfiguration_handle; /* Handle for the Load Configuration task */
 
 /* Definition of handles for queues */
 QueueHandle_t xQueueVelocity;
@@ -40,7 +54,7 @@ QueueHandle_t xQueueCruiseControl;
 QueueHandle_t xQueueGasPedal;
 QueueHandle_t xQueueBrakePedal;
 
-
+bool Notoverload = false;
 
 
 /**
@@ -92,6 +106,98 @@ void vButtonTask(void *args) {
         vTaskDelayUntil(&xLastWakeTime, xPeriod);   /* Wait for the next release. */
     }
 }
+
+/**
+ * @brief watch dog task
+ * 
+ */
+void vwatchDog(void *args) {
+    TickType_t xLastWakeTime = 0;
+    const TickType_t xPeriod = (int)args;   /* Get period (in ticks) from argument. */
+
+    for (;;) {
+        
+        if(Notoverload) {
+            Notoverload = false;
+            printf("System  OK\n");
+
+        } else {
+            printf("System overload\n");
+            BSP_SetLED(LED_RED, true);
+            BSP_SetLED(LED_GREEN, true);
+            BSP_SetLED(LED_YELLOW, true);
+            for(int i = 0; i < 24; i++) {
+                    BSP_ShiftRegisterSetLED(i, true);
+            }
+            vTaskDelay(pdMS_TO_TICKS(500));
+            
+        }
+        vTaskDelayUntil(&xLastWakeTime, xPeriod);   /* Wait for the next release. */
+    }
+}
+
+ 
+/** 
+ * @brief Helper task
+ * 
+ */
+void vhelper(void *args) {
+    TickType_t xLastWakeTime = 0;
+    const TickType_t xPeriod = (int)args;   /* Get period (in ticks) from argument. */
+
+    for (;;) {
+        Notoverload = true;
+        
+        vTaskDelayUntil(&xLastWakeTime, xPeriod);   /* Wait for the next release. */
+    }
+}
+
+/** 
+ * @brief Read load configuration
+ * 
+ */
+uint8_t read_load_config(){
+    bool switch10 = !gpio_get(Switch10);
+    bool switch11 = !gpio_get(Switch11);
+    bool switch12 = !gpio_get(Switch12);
+    bool switch13 = !gpio_get(Switch13);
+    bool switch14 = !gpio_get(Switch14);
+    bool switch15 = !gpio_get(Switch15);
+    bool switch16 = !gpio_get(Switch16);
+    bool switch17 = !gpio_get(Switch17);
+
+    uint8_t config_value = (switch10 << 7) | (switch11 << 6) | (switch12 << 5) | (switch13 << 4) |
+                            (switch14 << 3) | (switch15 << 2) | (switch16 << 1) | (switch17 << 0);
+    printf("Load configuration value: %d\n", config_value);
+    return config_value;
+}
+
+/** 
+ * @brief Load configuration task
+ * 
+ */
+void vloadConfiguration(void *args) { 
+    TickType_t xLastWakeTime = 0;   
+    const TickType_t xPeriod = (int)args;  // 从参数获取周期（25ms）
+
+    for (;;) {  // 添加无限循环
+        uint8_t load_config = read_load_config();
+        uint32_t load_time_ms = load_config / 10;  // X/10 ms
+        
+        // 执行忙等待以消耗CPU时间
+        if(load_time_ms > 0) {
+            busy_wait_ms(load_time_ms);
+        }
+        
+        // 调试输出（可选）
+        //printf("Load config: %d, Load time: %d ms\n", load_config, load_time_ms);
+        
+        
+        vTaskDelayUntil(&xLastWakeTime, xPeriod);   /* 等待下一个周期 */
+    }
+}
+
+
 
 /**
  * @brief The control tasks calculates the new throttle using your 
@@ -392,6 +498,10 @@ int main()
     xTaskCreate(vVehicleTask, "Vehicle Task", 512, (void*)pdMS_TO_TICKS(100), 6, &xVehicle_handle); 
     xTaskCreate(vControlTask, "Control Task", 512, (void*)pdMS_TO_TICKS(200), 5, &xControl_handle);
     xTaskCreate(vDisplayTask, "Display Task", 512, (void*)pdMS_TO_TICKS(500), 4, &xDisplay_handle); 
+    
+    xTaskCreate(vwatchDog, "watchDog", 512, (void*)pdMS_TO_TICKS(1000), 11, &xwatchDog_handle);
+    xTaskCreate(vhelper, "helper", 512, (void*)pdMS_TO_TICKS(1000), 1, &xhelper_handle);
+    xTaskCreate(vloadConfiguration, "loadConfiguration", 512, (void*)pdMS_TO_TICKS(25), 2, &xloadConfiguration_handle);
 
     /* Create the message queues */
     xQueueCruiseControl = xQueueCreate( 1, sizeof(bool));
