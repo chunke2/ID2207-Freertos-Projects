@@ -20,6 +20,7 @@
 #include "bsp.h"
 #include "hardware/clocks.h" 
 #include "hardware/gpio.h"
+#include "timers.h"
 
 #define GAS_STEP 2  /* Defines how much the throttle is increased if GAS_STEP is asserted */
 #define GAS_PEDAL_PIN SW_7
@@ -42,9 +43,12 @@ TaskHandle_t    xButton_handle; /* Handle for the Button task */
 TaskHandle_t    xControl_handle; /* Handle for the Control task */
 TaskHandle_t    xVehicle_handle; /* Handle for the Vehicle task */
 TaskHandle_t    xDisplay_handle; /* Handle for the Display task */
-TaskHandle_t    xwatchDog_handle; /* Handle for the Watchdog task */
+//TaskHandle_t    xwatchDog_handle; /* Handle for the Watchdog task */
+
 TaskHandle_t    xhelper_handle; /* Handle for the Helper task */
 TaskHandle_t    xloadConfiguration_handle; /* Handle for the Load Configuration task */
+
+TimerHandle_t    xwatchDogTimer; /* Handle for the Watchdog timer */
 
 /* Definition of handles for queues */
 QueueHandle_t xQueueVelocity;
@@ -55,6 +59,7 @@ QueueHandle_t xQueueGasPedal;
 QueueHandle_t xQueueBrakePedal;
 
 bool Notoverload = false;
+bool SystemOverloaded = false;  // Track overload state
 
 
 /**
@@ -108,12 +113,13 @@ void vButtonTask(void *args) {
 }
 
 /**
- * @brief watch dog task
+ * @brief watch dog task (COMMENTED OUT - replaced by timer)
  * 
  */
+/*
 void vwatchDog(void *args) {
     TickType_t xLastWakeTime = 0;
-    const TickType_t xPeriod = (int)args;   /* Get period (in ticks) from argument. */
+    const TickType_t xPeriod = (int)args;   // Get period (in ticks) from argument.
 
     for (;;) {
         
@@ -132,7 +138,40 @@ void vwatchDog(void *args) {
             vTaskDelay(pdMS_TO_TICKS(500));
             
         }
-        vTaskDelayUntil(&xLastWakeTime, xPeriod);   /* Wait for the next release. */
+        vTaskDelayUntil(&xLastWakeTime, xPeriod);   // Wait for the next release.
+    }
+}
+*/
+
+/**
+ * @brief Watchdog timer callback function - replaces the watchdog task
+ * Timer automatically handles periodic execution (1000ms)
+ */
+void vWatchdogTimerCallback(TimerHandle_t xTimer) {
+    if(Notoverload) {
+        Notoverload = false;
+        if(SystemOverloaded) {
+            // System recovered from overload
+            printf("System recovered - OK\n");
+            SystemOverloaded = false;
+            // Clear overload indication - turn off all shift register LEDs
+            for(int i = 0; i < 24; i++) {
+                BSP_ShiftRegisterSetLED(i, false);
+            }
+        } else {
+            printf("System OK\n");
+        }
+    } else {
+        if(!SystemOverloaded) {
+            // New overload detected
+            printf("System overload detected!\n");
+            SystemOverloaded = true;
+            // Turn on all shift register LEDs to indicate overload
+            for(int i = 0; i < 24; i++) {
+                BSP_ShiftRegisterSetLED(i, true);
+            }
+        }
+        // Don't repeatedly print overload message or control main LEDs
     }
 }
 
@@ -168,7 +207,7 @@ uint8_t read_load_config(){
 
     uint8_t config_value = (switch10 << 7) | (switch11 << 6) | (switch12 << 5) | (switch13 << 4) |
                             (switch14 << 3) | (switch15 << 2) | (switch16 << 1) | (switch17 << 0);
-    printf("Load configuration value: %d\n", config_value);
+    // 移除printf，由调用函数决定是否输出
     return config_value;
 }
 
@@ -179,19 +218,23 @@ uint8_t read_load_config(){
 void vloadConfiguration(void *args) { 
     TickType_t xLastWakeTime = 0;   
     const TickType_t xPeriod = (int)args;  // 从参数获取周期（25ms）
+    uint8_t prev_load_config = 0;  // 存储上一次的配置值
 
     for (;;) {  // 添加无限循环
         uint8_t load_config = read_load_config();
+        
+        // 只在配置值发生变化时输出
+        if(load_config != prev_load_config) {
+            printf("Load configuration value: %d\n", load_config);
+            prev_load_config = load_config;
+        }
+        
         uint32_t load_time_ms = load_config / 10;  // X/10 ms
         
         // 执行忙等待以消耗CPU时间
         if(load_time_ms > 0) {
             busy_wait_ms(load_time_ms);
         }
-        
-        // 调试输出（可选）
-        //printf("Load config: %d, Load time: %d ms\n", load_config, load_time_ms);
-        
         
         vTaskDelayUntil(&xLastWakeTime, xPeriod);   /* 等待下一个周期 */
     }
@@ -411,6 +454,11 @@ void vVehicleTask(void *args) {
  * @param position Current vehicle position (0-24000)
  */
 void show_position(uint16_t position) {
+    // Don't update position LEDs if system is overloaded
+    if(SystemOverloaded) {
+        return;  // Keep overload indication
+    }
+    
     // Calculate which LED should be lit (each LED = 100m)
     uint8_t led_index = position / 1000;  // 1000 units = 100m
     
@@ -499,9 +547,20 @@ int main()
     xTaskCreate(vControlTask, "Control Task", 512, (void*)pdMS_TO_TICKS(200), 5, &xControl_handle);
     xTaskCreate(vDisplayTask, "Display Task", 512, (void*)pdMS_TO_TICKS(500), 4, &xDisplay_handle); 
     
-    xTaskCreate(vwatchDog, "watchDog", 512, (void*)pdMS_TO_TICKS(1000), 11, &xwatchDog_handle);
+    // Commented out - replaced by timer
+    //xTaskCreate(vwatchDog, "watchDog", 512, (void*)pdMS_TO_TICKS(1000), 11, &xwatchDog_handle);
+    
+    // Create watchdog timer (replaces watchdog task)
+    xwatchDogTimer = xTimerCreate(
+        "WatchdogTimer",               /* Timer name */
+        pdMS_TO_TICKS(1000),           /* 1000ms period */
+        pdTRUE,                        /* Auto-reload (periodic) */
+        (void*)0,                      /* Timer ID */
+        vWatchdogTimerCallback         /* Callback function */
+    );
+    
     xTaskCreate(vhelper, "helper", 512, (void*)pdMS_TO_TICKS(1000), 1, &xhelper_handle);
-    xTaskCreate(vloadConfiguration, "loadConfiguration", 512, (void*)pdMS_TO_TICKS(25), 2, &xloadConfiguration_handle);
+    xTaskCreate(vloadConfiguration, "loadConfiguration", 512, (void*)pdMS_TO_TICKS(25), 3, &xloadConfiguration_handle);
 
     /* Create the message queues */
     xQueueCruiseControl = xQueueCreate( 1, sizeof(bool));
@@ -510,6 +569,11 @@ int main()
     xQueueVelocity = xQueueCreate( 1, sizeof(uint16_t));
     xQueuePosition = xQueueCreate( 1, sizeof(uint16_t));
     xQueueThrottle = xQueueCreate( 1, sizeof(uint16_t));
+
+    /* Start the watchdog timer */
+    if(xwatchDogTimer != NULL) {
+        xTimerStart(xwatchDogTimer, 0);
+    }
 
     vTaskStartScheduler();  /* Start the scheduler. */
     
