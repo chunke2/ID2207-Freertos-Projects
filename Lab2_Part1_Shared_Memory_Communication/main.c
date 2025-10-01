@@ -11,7 +11,8 @@ TaskHandle_t    Btsk; /* Handle for Task B. */
 // Simple shared memory - just one integer
 int sharedAddress = 0;                   // The shared memory location
 SemaphoreHandle_t xMutex = NULL;         // Mutex to protect shared memory
-
+SemaphoreHandle_t xMutex2 = NULL;        // Mutex to protect shared memory
+SemaphoreHandle_t xMutex3 = NULL;        // Mutex to protect shared memory
 /**
  * @brief Task A: Sends integers to Task B and prints the result.
  * 
@@ -39,6 +40,12 @@ int main()
 
     /* Create the mutex. */
     xMutex = xSemaphoreCreateMutex();
+    xMutex2 = xSemaphoreCreateMutex();
+    xMutex3 = xSemaphoreCreateMutex();
+
+    xSemaphoreTake(xMutex2, portMAX_DELAY);
+    xSemaphoreTake(xMutex3, portMAX_DELAY);
+
 
     /* Create the tasks. */
     xTaskCreate(A, "A task", 512, (void*) pdMS_TO_TICKS(1000), 2, &Atsk);
@@ -62,6 +69,13 @@ void A(void *args) {
         xSemaphoreTake(xMutex, portMAX_DELAY);
         sharedAddress = counter;
         printf("Sending   : %d\n", counter);
+        
+        xSemaphoreGive(xMutex3);
+        
+    
+
+        xSemaphoreTake(xMutex2, portMAX_DELAY);
+        printf("Receiving : %d\n", sharedAddress);
         counter++;
         xSemaphoreGive(xMutex);
         
@@ -74,10 +88,9 @@ void B(void *args) {
 
     for (;;) {
         // Read from shared memory, multiply by -1, write back and print
-        xSemaphoreTake(xMutex, portMAX_DELAY);
+        xSemaphoreTake(xMutex3, portMAX_DELAY);
         sharedAddress = sharedAddress * (-1);
-        printf("Receiving : %d\n", sharedAddress);
-        xSemaphoreGive(xMutex);
+        xSemaphoreGive(xMutex2);
         
         vTaskDelay(xPeriod);
     }
