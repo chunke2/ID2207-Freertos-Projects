@@ -55,6 +55,8 @@ QueueHandle_t xQueueGasPedal;
 QueueHandle_t xQueueBrakePedal;
 
 bool Notoverload = false;
+bool SystemOverloaded = false;      // 追踪过载状态
+uint32_t overload_display_counter = 0;  // 过载显示计数器
 
 
 /**
@@ -119,19 +121,44 @@ void vwatchDog(void *args) {
         
         if(Notoverload) {
             Notoverload = false;
-            printf("System  OK\n");
+            
+            // 检查是否从过载状态恢复
+            if(SystemOverloaded) {
+                printf("System recovered - OK\n");
+                SystemOverloaded = false;
+                overload_display_counter = 0;  // 重置计数器
+            } else {
+                printf("System  OK\n");
+            }
 
         } else {
-            printf("System overload\n");
-            BSP_SetLED(LED_RED, true);
-            BSP_SetLED(LED_GREEN, true);
-            BSP_SetLED(LED_YELLOW, true);
-            for(int i = 0; i < 24; i++) {
+            // 检测到过载
+            if(!SystemOverloaded) {
+                printf("System overload detected!\n");
+                SystemOverloaded = true;
+                overload_display_counter = 1;  // 设置显示1个周期 (1秒)
+                
+                // 立即点亮LED
+                BSP_SetLED(LED_RED, true);
+                BSP_SetLED(LED_GREEN, true);
+                BSP_SetLED(LED_YELLOW, true);
+                for(int i = 0; i < 24; i++) {
                     BSP_ShiftRegisterSetLED(i, true);
+                }
+            } else {
+                // 继续过载状态，减少计数器
+                if(overload_display_counter > 0) {
+                    overload_display_counter--;
+                }
+                
+                // 如果计数器归零，清除LED显示
+                if(overload_display_counter == 0) {
+                    SystemOverloaded = false;
+                    printf("Overload display timeout\n");
+                }
             }
-            vTaskDelay(pdMS_TO_TICKS(500));
-            
         }
+        
         vTaskDelayUntil(&xLastWakeTime, xPeriod);   /* Wait for the next release. */
     }
 }
@@ -168,7 +195,7 @@ uint8_t read_load_config(){
 
     uint8_t config_value = (switch10 << 7) | (switch11 << 6) | (switch12 << 5) | (switch13 << 4) |
                             (switch14 << 3) | (switch15 << 2) | (switch16 << 1) | (switch17 << 0);
-    printf("Load configuration value: %d\n", config_value);
+    //printf("Load configuration value: %d\n", config_value);
     return config_value;
 }
 
@@ -394,6 +421,10 @@ void vVehicleTask(void *args) {
         else
             retardation = wind_factor - 16 ; // traveling steep downhill
 
+
+        // printf("Retardation: %d ,", retardation);
+        // printf("Velocity: %d, Position: %d\n", velocity, position);
+
         acceleration = throttle / 2 - retardation;	  
         position = adjust_position(position, velocity, acceleration, xPeriod); 
         velocity = adjust_velocity(velocity, acceleration, brake_pedal, xPeriod);         
@@ -411,6 +442,11 @@ void vVehicleTask(void *args) {
  * @param position Current vehicle position (0-24000)
  */
 void show_position(uint16_t position) {
+    // 如果系统处于过载状态，不更新位置LED，保持过载指示
+    if(SystemOverloaded && overload_display_counter > 0) {
+        return;  // 保持过载LED显示
+    }
+    
     // Calculate which LED should be lit (each LED = 100m)
     uint8_t led_index = position / 1000;  // 1000 units = 100m
     
